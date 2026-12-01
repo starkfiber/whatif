@@ -75,9 +75,11 @@ Read [real applications](references/real-apps.md). Use whatif_app_plan with a re
 
 Use whatif_qualify to combine completed real-provider runs into a retrospective cross-application report. Lessons are evidence for review, never automatic instructions or authority to apply patches to other apps. Distinguish requested improvements from upstream bugs. Review upstream licensing; retain exact Git commits and dependency substitutions. Do not call offline mirrored assets a live CDN test. Preserve all authorized scope and limits; real-app support does not authorize production testing or publication.
 
-## Reviewed harness protocols (3.2)
+## Source-pinned harness campaigns
 
-For local Bastion lifecycle and control tests, read [harness campaigns](references/harness.md). This mode pins reviewed local source and an interpreter, runs fixed protocol scenarios in disposable workspaces, and rechecks retained command observations. It requires exact source acknowledgement and plan digest; it is trusted host-code execution, not OS isolation or a production load test. Never translate its scenario count into users or comparative capability.
+For local Bastion lifecycle and control tests, read [harness campaigns](references/harness.md). When available, use `whatif_harness_plan`, `whatif_harness_run` and `whatif_harness_verify`, or their `harness-plan/run/verify` CLI equivalents. Pin reviewed source and an interpreter, require exact source acknowledgement and plan digest, and run fixed scenarios only in owned disposable workspaces. This is trusted host-code execution, not OS isolation or a production load test; scenario counts do not establish user capacity or comparative capability.
+
+Version 3.3 binds retained commands to fixed scenario arguments and workspaces and independently recomputes raw output bytes. Retain the matching verifier version for older campaigns; a clean hash index alone does not establish semantic correctness.
 
 ## Deliver the result
 
