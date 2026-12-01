@@ -1,0 +1,96 @@
+{
+  "schema": "whatif.release-qualification.v1",
+  "date": "2026-12-01",
+  "version": "3.3.0",
+  "integratedHarness": {
+    "companionVersion": "Bastion 1.0.0 release candidate with WAL-file and directory-cleanup corrections",
+    "planDigest": "f675686e2d091776af7dc16dbddaf3ae4e215e8fd09440c1002b18b62e68ba90",
+    "sourcePinsSha256": "cbda605d7bbdceef19d692b8fff768cb5ec7ee71df982444ee7e561941df0f45",
+    "sourceFiles": 26,
+    "adapterIdentity": {
+      "adapter": "8303d618d1a506c82e0dc9e9bc71f9c9a6cccd72f593f06e4766f20d9b7b4b54",
+      "core": "1a80d23e54fa7a1e571de5734f4a5bcaff18822264e880ca42bf859e175b95c1"
+    },
+    "pythonSha256": "569155c6fb5480906280dc36764eb441a2be437c4df4292e9d613e55e2cd72fc",
+    "planned": 7,
+    "executed": 7,
+    "passed": 7,
+    "failed": 0,
+    "unknown": 0,
+    "commands": 25,
+    "outputBytes": 19346,
+    "outcomes": [
+      {
+        "scenario": "verified-reuse",
+        "status": "passed"
+      },
+      {
+        "scenario": "unapproved-refused",
+        "status": "passed"
+      },
+      {
+        "scenario": "wrong-digest-refused",
+        "status": "passed"
+      },
+      {
+        "scenario": "changed-input-refused",
+        "status": "passed"
+      },
+      {
+        "scenario": "foreign-cursor-refused",
+        "status": "passed"
+      },
+      {
+        "scenario": "report-tamper-refused",
+        "status": "passed"
+      },
+      {
+        "scenario": "pending-cancel",
+        "status": "passed"
+      }
+    ],
+    "freshProcessVerification": {
+      "integrityVerified": true,
+      "oraclesRechecked": true,
+      "passed": true,
+      "covered": 7,
+      "planned": 7,
+      "scope": "retained protocol observations and local hashes; not a signed attestation; fixture journals are not independently reconstructed"
+    },
+    "evidenceFileSha256": {
+      "plan.json": "f675686e2d091776af7dc16dbddaf3ae4e215e8fd09440c1002b18b62e68ba90",
+      "run-start.json": "7e8ccd25f7ca06d266ba1cdb1ecec14095ea693389ae3199056d8fb29d1f6b27",
+      "results.json": "9cb2e7b617366b89818a2cab52733927259039e07fa3180ca3458055fa93446b",
+      "command-evidence.json": "2db259db18f78a627b4c1303481ae8deb9a9c1e2bcc8d2b10c267fc2ea96055f"
+    }
+  },
+  "focusedTests": {
+    "tests": 33,
+    "pass": 33,
+    "fail": 0,
+    "skipped": 0,
+    "durationMs": 18918.620166,
+    "scope": "harness and MCP tests against the integrated companion source, including 23 rehashed evidence mutations"
+  },
+  "broadTests": {
+    "tests": 189,
+    "pass": 171,
+    "fail": 8,
+    "skipped": 10,
+    "durationMs": 14991.470834,
+    "companionCommit": "a9b2d493a4e68da2730d0330c1c441fcda1085e6",
+    "failureSetUnchangedFromV32": true,
+    "scope": "stable historical companion source; broad host suite not green; see V3.2-TEST-STATUS.json for unchanged failing identities"
+  },
+  "packageValidation": {
+    "passed": true,
+    "version": "3.3.0"
+  },
+  "runtime": "Node 24.22.3 from installed ChatGPT application",
+  "limits": [
+    "Local trusted-code CLI protocol qualification, not OS sandbox qualification.",
+    "No live provider, production target, capacity or competitor benchmark.",
+    "Raw journals and local paths remain private and excluded from this report.",
+    "The integrated source is bound by source pins rather than a yet-uncommitted Git revision."
+  ]
+}
