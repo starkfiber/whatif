@@ -52,10 +52,57 @@ test('fresh verification rechecks observed assertions even when summary and hash
  const source=await fs.realpath(process.env.WHATIF_BASTION_SOURCE),out=path.join(root,'case');const p=await planHarness({source,python,out});await runHarness(out,{ackSource:source,digest:p.digest});
  const {createHash}=await import('node:crypto'),hash=s=>createHash('sha256').update(s).digest('hex');
  const evidence=JSON.parse(await fs.readFile(path.join(out,'command-evidence.json'))),results=JSON.parse(await fs.readFile(path.join(out,'results.json')));
- const changed=JSON.parse(evidence[2].stdout);changed.receipt.outputs.sum=999;evidence[2].stdout=JSON.stringify(changed);results.trace[2].stdoutSha256=hash(evidence[2].stdout);
+ const changed=JSON.parse(evidence[2].stdout);changed.receipt.outputs.sum=999;evidence[2].stdout=JSON.stringify(changed);evidence[2].stdoutBase64=Buffer.from(evidence[2].stdout).toString('base64');results.trace[2].stdoutSha256=hash(evidence[2].stdout);results.outputBytes=evidence.reduce((n,s)=>n+Buffer.from(s.stdoutBase64,'base64').length+Buffer.from(s.stderrBase64,'base64').length,0);
  for(const [name,value]of [['command-evidence.json',evidence],['results.json',results]])await fs.writeFile(path.join(out,name),JSON.stringify(value,null,2)+'\n');
  const index=JSON.parse(await fs.readFile(path.join(out,'evidence-index.json')));
  for(const name of Object.keys(index.files))index.files[name]=hash(await fs.readFile(path.join(out,name)));
  await fs.writeFile(path.join(out,'evidence-index.json'),JSON.stringify(index,null,2)+'\n');
  await assert.rejects(verifyHarness(out),/Retained scenario oracle failed/);
+});
+
+test('retained invalid UTF-8 output keeps exact raw byte accounting and a failed outcome',async t=>{
+ const f=await fixture(t,"import os;os.write(1,b'\\xff\\xfe')");const p=await planHarness({...f,python});
+ const r=await runHarness(f.out,{ackSource:f.source,digest:p.digest});assert.equal(r.outputBytes,2);assert.equal(r.failed,1);
+ const evidence=JSON.parse(await fs.readFile(path.join(f.out,'command-evidence.json')));assert.equal(evidence[0].stdoutBase64,'//4=');
+ assert.equal((await verifyHarness(f.out)).passed,false);
+});
+test('fresh verifier binds complete real protocol, resource counters and failed stop ordering',{skip:!process.env.WHATIF_BASTION_SOURCE},async t=>{
+ const root=await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(),'whatif-protocol-check-')));t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const source=await fs.realpath(process.env.WHATIF_BASTION_SOURCE),out=path.join(root,'case');const p=await planHarness({source,python,out});
+ assert.equal((await runHarness(out,{ackSource:source,digest:p.digest})).passed,7);
+ const {createHash}=await import('node:crypto'),hash=s=>createHash('sha256').update(s).digest('hex');
+ const originalEvidence=await fs.readFile(path.join(out,'command-evidence.json'),'utf8'),originalResults=await fs.readFile(path.join(out,'results.json'),'utf8');
+ const refresh=(e,r)=>{r.commands=e.length;r.trace=e.map((s,i)=>({evidence:i,command:s.args[0]+(s.args[1]?' '+s.args[1]:''),exitCode:s.exitCode,stdoutSha256:hash(s.stdout),stderrSha256:hash(s.stderr),error:s.error}));};
+ const cases=[
+  ['wrong approved run',(e,r)=>{e[1].args[1]='different_run';refresh(e,r);},/command binding/],
+  ['wrong workspace',e=>{e[1].workspace='unapproved-refused';},/command binding/],
+  ['extra arguments',e=>{e[2].args.push('--ignored');},/command binding/],
+  ['wrong workflow source',(e,r)=>{e[0].args[1]='unreviewed.json';refresh(e,r);},/command binding/],
+  ['wrong digest',e=>{e[2].args[2]='0'.repeat(64);},/command binding/],
+  ['wrong progress cursor',e=>{e[6].args[2]='foreign';},/command binding/],
+  ['ambiguous foreign workspace',e=>{e[15].workspace='other';},/command binding/],
+  ['wrong report identity',e=>{e[19].args[2]='different_task';},/command binding/],
+  ['wrong mission identity',e=>{e[22].args[2]='different_mission';},/command binding/],
+  ['extra successful command',(e,r)=>{e.push(structuredClone(e.at(-1)));refresh(e,r);r.outputBytes+=Buffer.from(e.at(-1).stdoutBase64,'base64').length+Buffer.from(e.at(-1).stderrBase64,'base64').length;},/extra command evidence/],
+  ['missing successful command',(e,r)=>{const last=e.pop();refresh(e,r);r.outputBytes-=Buffer.from(last.stdoutBase64,'base64').length+Buffer.from(last.stderrBase64,'base64').length;},/incomplete or extra/],
+  ['false output byte count',(e,r)=>{r.outputBytes--;},/output byte count/],
+  ['negative byte count',(e,r)=>{r.outputBytes=-1;},/nonnegative counter/],
+  ['fractional command count',(e,r)=>{r.commands=1.5;},/nonnegative counter/],
+  ['negative coverage',(e,r)=>{r.executed=-1;},/nonnegative counter/],
+  ['malformed outcomes',(e,r)=>{r.outcomes=null;},/coverage range/],
+  ['success after failed outcome',(e,r)=>{r.outcomes[0].status='failed';r.outcomes[0].error='stop';r.passed--;r.failed++;},/stop ordering/],
+  ['mismatched trace error',(e,r)=>{r.trace[0].error='hidden timeout';},/trace mismatch/],
+  ['mismatched trace command',(e,r)=>{r.trace[0].command='publish';},/trace mismatch/],
+  ['successful scenario with command error',(e,r)=>{e[2].error='timeout';refresh(e,r);},/execution error/],
+  ['null command evidence',e=>{e[0]=null;},/Malformed command evidence/],
+  ['noncanonical raw bytes',e=>{e[0].stdoutBase64+='\n';},/Raw command bytes mismatch/],
+  ['missing raw bytes',e=>{delete e[0].stdoutBase64;},/Raw command bytes missing/]
+ ];
+ for(const [name,mutate,pattern]of cases)await t.test(name,async()=>{
+  const evidence=JSON.parse(originalEvidence),results=JSON.parse(originalResults);mutate(evidence,results);
+  for(const [name,value]of [['command-evidence.json',evidence],['results.json',results]])await fs.writeFile(path.join(out,name),JSON.stringify(value,null,2)+'\n');
+  const index=JSON.parse(await fs.readFile(path.join(out,'evidence-index.json')));for(const name of Object.keys(index.files))index.files[name]=hash(await fs.readFile(path.join(out,name)));
+  await fs.writeFile(path.join(out,'evidence-index.json'),JSON.stringify(index,null,2)+'\n');
+  await assert.rejects(verifyHarness(out),pattern);
+ });
 });
