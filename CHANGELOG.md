@@ -1,3 +1,7 @@
+# 3.3.0 — Protocol-bound verification
+
+Bind every retained harness command to its fixed scenario arguments and workspace. Independently recompute raw output bytes, reject malformed counters, trace/error mismatches and extra commands. Preserve verifiable failed campaign prefixes. See docs/V3.3-HARDENING.md for validation and known baseline host failures.
+
 ## 3.2.0 — reviewed local harness protocols
 
 - Add plan/run/verify API, CLI and MCP surfaces for seven fixed Bastion protocol scenarios.
