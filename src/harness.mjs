@@ -5,7 +5,7 @@ import {fileURLToPath} from 'node:url';
 import {spawn} from 'node:child_process';
 import {sha,json} from './core.mjs';
 const here=fileURLToPath(import.meta.url);
-export const harnessScenarios=['verified-reuse','unapproved-refused','wrong-digest-refused','changed-input-refused','foreign-cursor-refused','report-tamper-refused','pending-cancel'];
+export const harnessScenarios=Object.freeze(['verified-reuse','unapproved-refused','wrong-digest-refused','changed-input-refused','foreign-cursor-refused','report-tamper-refused','pending-cancel']);
 const must=(ok,message)=>{if(!ok)throw Error(message);};
 const readJSON=async file=>JSON.parse(await fs.readFile(file,'utf8'));
 const identity=async()=>({adapter:sha(await fs.readFile(here)),core:sha(await fs.readFile(new URL('./core.mjs',import.meta.url)))});
@@ -52,8 +52,8 @@ async function command(plan,workspace,args,budget){
   const capture=target=>data=>{if(failed)return;const remaining=plan.budgets.maxOutputBytes-budget.bytes;const kept=data.subarray(0,remaining);budget.bytes+=kept.length;target.push(kept);if(data.length>remaining){failed=Error('Campaign output budget exhausted');kill();}};
   child.stdout.on('data',capture(stdout));child.stderr.on('data',capture(stderr));child.on('error',e=>{failed=e;});
   child.on('close',code=>{clearTimeout(timer);kill();
-   const out=Buffer.concat(stdout).toString(),err=Buffer.concat(stderr).toString();
-   budget.evidence.push({args,workspace:path.basename(workspace),stdout:out,stderr:err,exitCode:code,error:failed?.message??null});
+   const outBytes=Buffer.concat(stdout),errBytes=Buffer.concat(stderr),out=outBytes.toString(),err=errBytes.toString();
+   budget.evidence.push({args,workspace:path.relative(budget.fixtures,workspace).split(path.sep).join('/'),stdout:out,stderr:err,stdoutBase64:outBytes.toString('base64'),stderrBase64:errBytes.toString('base64'),exitCode:code,error:failed?.message??null});
    budget.trace.push({evidence:budget.evidence.length-1,command:args[0]+(args[1]?' '+args[1]:''),exitCode:code,stdoutSha256:sha(out),stderrSha256:sha(err),error:failed?.message??null});
    if(failed)return reject(failed);let value;
    try{value=JSON.parse(code===0?out:(err||out));}catch{return reject(Error('Invalid harness JSON response'));}
@@ -67,7 +67,7 @@ export async function runHarness(directory,{ackSource,digest}){
  must(await fs.realpath(directory)===directory,'Canonical case directory required');
  await fs.writeFile(path.join(directory,'run-start.json'),json({planDigest:digest,startedAt:new Date().toISOString()}),{flag:'wx'});
  await fs.mkdir(path.join(directory,'fixtures'),{mode:0o700});
- const budget={commands:0,bytes:0,deadline:Date.now()+plan.budgets.maxWallSeconds*1000,trace:[],evidence:[]},outcomes=[];
+ const budget={fixtures:path.join(directory,'fixtures'),commands:0,bytes:0,deadline:Date.now()+plan.budgets.maxWallSeconds*1000,trace:[],evidence:[]},outcomes=[];
  const workflow={schema:'bastion.workflow.v1',title:'WhatIF owned fixture',nodes:[{id:'sum',capability:'math.sum_u32',params:{values:[1,2,3]}}]};
  for(const name of plan.scenarios){
   const workspace=path.join(directory,'fixtures',name);await fs.mkdir(workspace,{mode:0o700});
@@ -116,40 +116,86 @@ export async function runHarness(directory,{ackSource,digest}){
  await fs.writeFile(path.join(directory,'evidence-index.json'),json({schema:'whatif.harness-evidence.v1',files}),{flag:'wx'});
  return results;
 }
+const counts=Object.freeze({'verified-reuse':7,'unapproved-refused':3,'wrong-digest-refused':2,'changed-input-refused':2,'foreign-cursor-refused':2,'report-tamper-refused':4,'pending-cancel':5});
+const object=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+const nonnegative=v=>Number.isSafeInteger(v)&&v>=0;
+const hash=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+function response(step){
+ try{const value=JSON.parse(step.exitCode===0?step.stdout:(step.stderr||step.stdout));must(object(value),'Scenario response must be an object');return value;}
+ catch{throw Error('Scenario command JSON invalid');}
+}
+function expectedCommand(name,i,values){
+ const id=(n,key)=>{const value=values[n]?.[key];must(typeof value==='string'&&/^[a-zA-Z0-9_-]{1,64}$/.test(value),'Invalid retained '+key);return value;};
+ const digest=n=>{const value=values[n]?.digest;must(hash(value),'Invalid retained plan digest');return value;};
+ const cursor=n=>{const value=values[n]?.cursor;must(typeof value==='string'&&value.length>0&&value.length<=1024,'Invalid retained cursor');return value;};
+ let args,workspace=name;
+ if(name==='foreign-cursor-refused'){args=i===0?['progress']:['progress','--cursor',cursor(0)];if(i===1)workspace+='/other';}
+ else if(name==='report-tamper-refused'){
+  args=i===0?['task','plan','task.json']:i===3?['task','report',id(0,'task')]:['task',i===1?'approve':'run',id(0,'task'),digest(0)];
+ }else if(i===0)args=['plan','workflow.json'];
+ else if(name==='verified-reuse'){
+  args=i===1?['approve',id(0,'run'),digest(0)]:i===2||i===5?['run',id(0,'run'),digest(0)]:i===3?['verify',id(0,'run')]:i===4?['progress']:['progress','--cursor',cursor(4)];
+ }else if(name==='unapproved-refused')args=i===1?['run',id(0,'run'),digest(0)]:['inspect',id(0,'run')];
+ else if(name==='wrong-digest-refused')args=['approve',id(0,'run'),'0'.repeat(64)];
+ else if(name==='changed-input-refused')args=['approve',id(0,'run'),digest(0)];
+ else if(name==='pending-cancel')args=i===1?['mission','plan','mission.json']:i===2?['mission','cancel',id(1,'mission'),digest(1),'--reason','WhatIF owned cancellation fixture']:i===3?['mission','work',id(1,'mission'),digest(1)]:['inspect',id(0,'run')];
+ return {args,workspace};
+}
+function oracle(name,steps,values){
+ const fail=(i,pattern)=>steps[i].error===null&&Number.isInteger(steps[i].exitCode)&&steps[i].exitCode!==0&&pattern.test(JSON.stringify(values[i]));
+ const success=i=>steps[i].exitCode===0&&steps[i].error===null;
+ if(name==='verified-reuse')return steps.every((_,i)=>success(i))&&values[2].receipt?.outputs?.sum===6&&hash(values[2].receiptDigest)&&values[2].receiptDigest===values[3].receiptDigest&&values[2].receiptDigest===values[5].receiptDigest&&Array.isArray(values[6].events)&&!values[6].events.some(e=>e?.kind==='node-started');
+ if(name==='unapproved-refused')return success(0)&&fail(1,/invalid-transition/)&&success(2)&&values[2].state==='draft'&&values[2].approved===false;
+ if(name==='wrong-digest-refused')return success(0)&&fail(1,/digest mismatch/);
+ if(name==='changed-input-refused')return success(0)&&fail(1,/input identity changed/);
+ if(name==='foreign-cursor-refused')return success(0)&&fail(1,/foreign/);
+ if(name==='report-tamper-refused')return success(0)&&success(1)&&success(2)&&values[2].passed===true&&fail(3,/log integrity/);
+ if(name==='pending-cancel')return steps.every((_,i)=>success(i))&&values[3].state==='cancelled'&&values[4].state==='draft';
+ return false;
+}
 export async function verifyHarness(directory){
  const index=await readJSON(path.join(directory,'evidence-index.json'));
- must(index.schema==='whatif.harness-evidence.v1'&&JSON.stringify(Object.keys(index.files).sort())===JSON.stringify(['command-evidence.json','plan.json','results.json','run-start.json']),'Evidence closure mismatch');
- for(const [name,hash]of Object.entries(index.files))must(sha(await fs.readFile(path.join(directory,name)))===hash,'Evidence hash mismatch: '+name);
- const plan=await readJSON(path.join(directory,'plan.json'));validate(plan);must(JSON.stringify(plan.engine)===JSON.stringify(await identity()),'Verifier adapter identity changed; use the retained version');const result=await readJSON(path.join(directory,'results.json'));const start=await readJSON(path.join(directory,'run-start.json'));
- must(result.planDigest===sha(json(plan))&&start.planDigest===result.planDigest,'Plan binding mismatch');
- must(Number.isInteger(result.executed)&&result.executed>=0&&result.executed<=plan.scenarios.length&&Number.isInteger(result.unknown)&&result.unknown>=0,'Invalid coverage range');
+ must(index?.schema==='whatif.harness-evidence.v1'&&object(index.files)&&JSON.stringify(Object.keys(index.files).sort())===JSON.stringify(['command-evidence.json','plan.json','results.json','run-start.json']),'Evidence closure mismatch');
+ for(const [name,value]of Object.entries(index.files))must(hash(value)&&sha(await fs.readFile(path.join(directory,name)))===value,'Evidence hash mismatch: '+name);
+ const plan=await readJSON(path.join(directory,'plan.json'));validate(plan);must(JSON.stringify(plan.engine)===JSON.stringify(await identity()),'Verifier adapter identity changed; use the retained version');
+ const result=await readJSON(path.join(directory,'results.json')),start=await readJSON(path.join(directory,'run-start.json'));
+ must(result?.schema==='whatif.harness-result.v1'&&object(start)&&result.planDigest===sha(json(plan))&&start.planDigest===result.planDigest,'Plan binding mismatch');
+ for(const key of ['planned','executed','unknown','passed','failed','commands','outputBytes'])must(nonnegative(result[key]),'Invalid nonnegative counter: '+key);
+ must(Array.isArray(result.outcomes)&&Array.isArray(result.trace)&&result.executed<=plan.scenarios.length,'Invalid coverage range');
  must(result.executed===result.outcomes.length&&result.planned===plan.scenarios.length&&result.unknown===result.planned-result.executed,'Coverage mismatch');
- must(result.outcomes.every((r,i)=>r.scenario===plan.scenarios[i]&&['passed','failed'].includes(r.status)),'Scenario identity mismatch');
+ must(result.outcomes.every((r,i)=>object(r)&&r.scenario===plan.scenarios[i]&&['passed','failed'].includes(r.status)&&
+  (r.status==='passed'||(i===result.outcomes.length-1&&typeof r.error==='string'&&r.error.length>0))),'Scenario identity or stop ordering mismatch');
  must(result.passed===result.outcomes.filter(r=>r.status==='passed').length&&result.failed===result.outcomes.filter(r=>r.status==='failed').length,'Outcome count mismatch');
- must(Number.isInteger(result.commands)&&result.commands<=plan.budgets.maxCommands&&result.commands===result.trace.length&&result.outputBytes<=plan.budgets.maxOutputBytes,'Measured budget mismatch');
+ must(result.commands<=plan.budgets.maxCommands&&result.commands===result.trace.length&&result.outputBytes<=plan.budgets.maxOutputBytes,'Measured budget mismatch');
  const evidence=await readJSON(path.join(directory,'command-evidence.json'));
- must(evidence.length===result.trace.length,'Command evidence closure mismatch');
+ must(Array.isArray(evidence)&&evidence.length===result.trace.length,'Command evidence closure mismatch');
+ let bytes=0;
  for(const [i,step]of evidence.entries()){
-  must(result.trace[i].evidence===i&&sha(step.stdout)===result.trace[i].stdoutSha256&&sha(step.stderr)===result.trace[i].stderrSha256&&step.exitCode===result.trace[i].exitCode,'Command evidence hash mismatch');
+  const trace=result.trace[i];
+  must(object(step)&&object(trace)&&Array.isArray(step.args)&&step.args.length>0&&step.args.every(a=>typeof a==='string')&&typeof step.workspace==='string'&&typeof step.stdout==='string'&&typeof step.stderr==='string'&&
+   (step.exitCode===null||(Number.isInteger(step.exitCode)&&step.exitCode>=0&&step.exitCode<=255))&&(step.error===null||typeof step.error==='string'),'Malformed command evidence');
+  must(trace.evidence===i&&sha(step.stdout)===trace.stdoutSha256&&sha(step.stderr)===trace.stderrSha256&&step.exitCode===trace.exitCode&&step.error===trace.error&&trace.command===step.args[0]+(step.args[1]?' '+step.args[1]:''),'Command evidence hash or trace mismatch');
+  for(const stream of ['stdout','stderr']){
+   const encoded=step[stream+'Base64'];must(typeof encoded==='string','Raw command bytes missing');const raw=Buffer.from(encoded,'base64');
+   must(raw.toString('base64')===encoded&&raw.toString()===step[stream],'Raw command bytes mismatch');bytes+=raw.length;
+  }
  }
- // Re-evaluate fixed assertions from retained responses, not the passed flag alone.
+ must(bytes===result.outputBytes,'Measured output byte count mismatch');
+ // Every retained command belongs to exactly one fixed scenario, including a failed final prefix.
  let offset=0;
  for(const outcome of result.outcomes){
-  if(outcome.status!=='passed')break;
-  const count={'verified-reuse':7,'unapproved-refused':3,'wrong-digest-refused':2,'changed-input-refused':2,'foreign-cursor-refused':2,'report-tamper-refused':4,'pending-cancel':5}[outcome.scenario];
-  const steps=evidence.slice(offset,offset+count);offset+=count;must(steps.length===count,'Scenario command evidence incomplete');
-  const values=steps.map(step=>{try{return JSON.parse(step.exitCode===0?step.stdout:(step.stderr||step.stdout));}catch{throw Error('Scenario command JSON invalid');}});
-  const fail=(i,pattern)=>steps[i].exitCode!==0&&pattern.test(JSON.stringify(values[i]));
-  const success=i=>steps[i].exitCode===0;
-  let passed=false;
-  if(outcome.scenario==='verified-reuse')passed=steps.every((_,i)=>success(i))&&values[2].receipt?.outputs?.sum===6&&values[2].receiptDigest===values[3].receiptDigest&&values[2].receiptDigest===values[5].receiptDigest&&!values[6].events.some(e=>e.kind==='node-started');
-  if(outcome.scenario==='unapproved-refused')passed=success(0)&&fail(1,/invalid-transition/)&&success(2)&&values[2].state==='draft'&&!values[2].approved;
-  if(outcome.scenario==='wrong-digest-refused')passed=success(0)&&fail(1,/digest mismatch/)&&steps[1].args[2]==='0'.repeat(64);
-  if(outcome.scenario==='changed-input-refused')passed=success(0)&&fail(1,/input identity changed/);
-  if(outcome.scenario==='foreign-cursor-refused')passed=success(0)&&typeof values[0].cursor==='string'&&fail(1,/foreign/);
-  if(outcome.scenario==='report-tamper-refused')passed=success(0)&&success(1)&&success(2)&&values[2].passed===true&&fail(3,/log integrity/);
-  if(outcome.scenario==='pending-cancel')passed=steps.every((_,i)=>success(i))&&values[3].state==='cancelled'&&values[4].state==='draft';
-  must(passed,'Retained scenario oracle failed: '+outcome.scenario);
+  const count=counts[outcome.scenario],length=outcome.status==='passed'?count:evidence.length-offset;
+  must(length>=0&&length<=count&&offset+length<=evidence.length,'Scenario command evidence incomplete or extra');
+  const steps=evidence.slice(offset,offset+length),values=[];
+  for(const [i,step]of steps.entries()){
+   const expected=expectedCommand(outcome.scenario,i,values);
+   must(step.workspace===expected.workspace&&JSON.stringify(step.args)===JSON.stringify(expected.args),'Scenario command binding mismatch: '+outcome.scenario);
+   try{values.push(response(step));}catch(error){must(outcome.status==='failed'&&i===steps.length-1,'Scenario command JSON invalid');values.push(null);}
+   must(step.error===null||(outcome.status==='failed'&&i===steps.length-1),'Command continued after execution error');
+  }
+  if(outcome.status==='passed')must(steps.length===count&&oracle(outcome.scenario,steps,values),'Retained scenario oracle failed: '+outcome.scenario);
+  offset+=length;
  }
+ must(offset===evidence.length,'Unassigned or extra command evidence');
  return {directory,integrityVerified:true,oraclesRechecked:true,passed:result.failed===0&&result.unknown===0,covered:result.executed,planned:result.planned,scope:'retained protocol observations and local hashes; not a signed attestation; fixture journals are not independently reconstructed'};
 }
