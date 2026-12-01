@@ -13,7 +13,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: starkfiber/Bastion
-          ref: a9b2d493a4e68da2730d0330c1c441fcda1085e6
+          ref: 707d5eb945000ff81623295fbee9f809d795e794
           path: fixtures/bastion-harness
           persist-credentials: false
       - run: npm test
